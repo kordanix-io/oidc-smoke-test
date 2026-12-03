@@ -1,0 +1,83 @@
+# Smoke test for the Kordanix GitHub OIDC roles.
+# Each job assumes one entry role and prints the resulting identity.
+name: OIDC smoke test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  SHARED_ACCOUNT: "977008729627"
+  DEV_ACCOUNT: "915530404429"
+  PROD_ACCOUNT: "175212996627"
+
+jobs:
+  # Pull request -> kdx-github-pr -> kdx-github-plan (read-only) in dev
+  pr-plan-role:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.SHARED_ACCOUNT }}:role/kdx-github-pr
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.DEV_ACCOUNT }}:role/kdx-github-plan
+          role-chaining: true
+          aws-region: ${{ env.AWS_REGION }}
+      - run: aws sts get-caller-identity
+      - run: aws s3 ls s3://kordanix-dev-tfstate   # read access to the state bucket
+
+  # Push to main -> kdx-github-ci (centralized resources in shared-services)
+  ci-role:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.SHARED_ACCOUNT }}:role/kdx-github-ci
+          aws-region: ${{ env.AWS_REGION }}
+      - run: aws sts get-caller-identity
+      - run: aws ecr describe-repositories   # may return an empty list
+
+  # Environment dev -> kdx-github-oidc-nonprod -> kdx-github-deploy in dev
+  deploy-dev:
+    needs: ci-role
+    environment: dev
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.SHARED_ACCOUNT }}:role/kdx-github-oidc-nonprod
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.DEV_ACCOUNT }}:role/kdx-github-deploy
+          role-chaining: true
+          aws-region: ${{ env.AWS_REGION }}
+      - run: aws sts get-caller-identity
+
+  # Environment prod (approval required) -> kdx-github-oidc-prod -> kdx-github-deploy in prod
+  deploy-prod:
+    needs: deploy-dev
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.SHARED_ACCOUNT }}:role/kdx-github-oidc-prod
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.PROD_ACCOUNT }}:role/kdx-github-deploy
+          role-chaining: true
+          aws-region: ${{ env.AWS_REGION }}
+      - run: aws sts get-caller-identity
